@@ -16,6 +16,8 @@ import { apiUrl } from "@/lib/apiBase";
 interface Stats {
   days: number;
   total: number;
+  /** Sends the customer saw fail, or that were never confirmed. */
+  failed?: number;
   byDay: { day: string; runs: number }[];
   byCategory: { category: string; runs: number }[];
   byBranch: { category: string; branch: string | null; runs: number }[];
@@ -30,6 +32,11 @@ interface RunRow {
   name: string | null;
   email: string | null;
   hidden: boolean;
+  /** Absent on rows from before outcomes were tracked, and on agent runs. */
+  status?: "sending" | "filed" | "handed_over" | "failed" | null;
+  caseId?: number | null;
+  failure?: string | null;
+  attempts?: number;
 }
 
 interface KeyCheck {
@@ -255,6 +262,13 @@ export default function StatsPage() {
                 value={busiest?.runs ? `${busiest.runs}` : "—"}
                 sub={busiest?.runs ? busiest.day : undefined}
               />
+              {(stats.failed ?? 0) > 0 && (
+                <Tile
+                  label="Sends that failed"
+                  value={stats.failed ?? 0}
+                  sub="answers saved below, no case exists"
+                />
+              )}
             </div>
 
             {stats.total === 0 && (
@@ -333,6 +347,41 @@ function Table({ title, rows }: { title: string; rows: [string, number][] }) {
       </div>
     </div>
   );
+}
+
+/**
+ * What became of the send. Quiet for rows from before this was tracked, and
+ * for the ordinary case, where a filed ticket just shows its number.
+ */
+function Outcome({ run }: { run: RunRow }) {
+  const tries = (run.attempts ?? 1) > 1 ? ` after ${run.attempts} tries` : "";
+  switch (run.status) {
+    case "failed":
+      return (
+        <p className="mt-0.5 text-xs font-semibold text-rose-700">
+          Send failed{tries} — no case exists.
+          {run.failure && <span className="font-normal"> {run.failure}</span>}
+        </p>
+      );
+    case "sending":
+      return (
+        <p className="mt-0.5 text-xs font-semibold text-amber-700">
+          Never confirmed — check Stopgap before assuming it arrived.
+        </p>
+      );
+    case "handed_over":
+      return (
+        <p className="mt-0.5 text-xs font-semibold text-amber-700">
+          Filed by email — Stopgap refused it.
+        </p>
+      );
+    case "filed":
+      return run.caseId != null ? (
+        <p className="mt-0.5 text-xs text-muted">Case #{run.caseId}{tries}</p>
+      ) : null;
+    default:
+      return null;
+  }
 }
 
 /**
@@ -416,6 +465,7 @@ function Submissions({
                 {r.model && ` · ${r.model}`}
                 {r.branch && ` · ${r.branch.replace(/^r_/, "").replace(/_/g, " ")}`}
               </p>
+              <Outcome run={r} />
             </div>
             <button
               type="button"

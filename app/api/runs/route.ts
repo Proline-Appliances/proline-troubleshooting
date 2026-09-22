@@ -4,6 +4,7 @@ import { corsPreflight, withCors } from "@/lib/cors";
 import { findSpec } from "@/lib/knowledge/specSheets";
 import { getLogoBuffer } from "@/lib/pdf/logo";
 import { buildRunPdf, type RunPdfData } from "@/lib/pdf/runPdf";
+import { isRunId } from "@/lib/runId";
 import { storage } from "@/lib/storage";
 import { blobConfigured, uploadRunPdf } from "@/lib/storage/blob";
 import { postgresConfigured } from "@/lib/storage/postgres";
@@ -97,7 +98,10 @@ export async function POST(request: Request) {
   }
 
   const record: RunRecord = {
-    id: randomUUID(),
+    // The customer flow names its run before sending, so the support route
+    // can write it down first; this later save then lands on the same row
+    // (adding the PDF) instead of beside it. Anything but a UUID is ignored.
+    id: isRunId(body.id) ? body.id : randomUUID(),
     createdAt: new Date().toISOString(),
     category: String(body.category),
     branchKey: body.branchKey,

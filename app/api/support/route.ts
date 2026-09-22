@@ -1,5 +1,8 @@
+import { randomUUID } from "node:crypto";
 import { after, NextResponse } from "next/server";
 import { type DiagnoseContext, generateDiagnosis } from "@/lib/ai/diagnose";
+import { isRunId } from "@/lib/runId";
+import { recordAttempt, recordOutcome } from "@/lib/storage/postgres";
 import { aiConfigured } from "@/lib/ai/openai";
 import { buildCaseConfirmation } from "@/lib/email/caseConfirmation";
 import { emailConfigured, sendEmail } from "@/lib/email/resend";
@@ -11,7 +14,12 @@ import {
   verifyTurnstile,
 } from "@/lib/security/turnstile";
 import type { Diagnosis } from "@/lib/diagnoses/types";
-import type { RunAnswer } from "@/lib/storage/types";
+import type {
+  RunAnswer,
+  RunRecord,
+  StoredAnswer,
+  StoredDiagnosis,
+} from "@/lib/storage/types";
 import type {
   SupportApiSuccess,
   SupportCaseRequest,
@@ -128,10 +136,11 @@ function formatAiSection(diagnoses: Diagnosis[]): string {
  * complexity for now. lib/ai/prolineBrain.ts and the dashboard's
  * /api/v1/support/diagnose are still there if it's worth revisiting.
  */
-async function aiSectionFor(raw: string, budgetMs: number): Promise<string> {
-  if (!aiConfigured()) return "";
-  const ctx = parseRunContext(raw);
-  if (!ctx) return "";
+async function aiSectionFor(
+  ctx: DiagnoseContext | null,
+  budgetMs: number,
+): Promise<string> {
+  if (!aiConfigured() || !ctx) return "";
   try {
     const diagnoses = await Promise.race([
       generateDiagnosis(ctx),
@@ -147,6 +156,99 @@ async function aiSectionFor(raw: string, budgetMs: number): Promise<string> {
     );
     return "";
   }
+}
+
+// ---- Writing the attempt down ---------------------------------------------
+/**
+ * The run as the browser would save it after a successful send — the same
+ * shape as the /api/runs body — so the row can exist before Stopgap is asked
+ * anything. Falls back to the AI context when the widget didn't send it, and
+ * to nothing on the agent console, whose runs are saved separately along with
+ * the agent's notes.
+ */
+function runRecordFor(
+  id: string,
+  rawRun: string,
+  ctx: DiagnoseContext | null,
+  contact: { name: string; email: string; phone?: string },
+  model: string | undefined,
+): RunRecord | null {
+  const base = { id, createdAt: new Date().toISOString(), contact };
+  if (rawRun) {
+    try {
+      const run = JSON.parse(rawRun) as Partial<RunRecord> | null;
+      if (run && typeof run === "object" && typeof run.category === "string") {
+        return {
+          ...base,
+          category: run.category,
+          branchKey: typeof run.branchKey === "string" ? run.branchKey : undefined,
+          pathValue: typeof run.pathValue === "string" ? run.pathValue : undefined,
+          model: typeof run.model === "string" ? run.model : model,
+          order: run.order && typeof run.order === "object" ? run.order : undefined,
+          answers: Array.isArray(run.answers) ? (run.answers as StoredAnswer[]) : [],
+          diagnoses: Array.isArray(run.diagnoses)
+            ? (run.diagnoses as StoredDiagnosis[])
+            : [],
+        };
+      }
+    } catch {
+      // Malformed: use the AI context below.
+    }
+  }
+  if (ctx) {
+    return {
+      ...base,
+      category: ctx.category,
+      branchKey: ctx.branchKey,
+      pathValue: ctx.pathValue,
+      model: model ?? ctx.modelText,
+      order: ctx.order,
+      answers: ctx.answers.map((a) => ({ prompt: a.prompt, value: a.value })),
+      diagnoses: [],
+    };
+  }
+  return null;
+}
+
+/** Best-effort: the outcome is bookkeeping, the case is what matters. */
+async function settle(
+  runId: string | null,
+  outcome: Parameters<typeof recordOutcome>[1],
+): Promise<void> {
+  if (!runId) return;
+  try {
+    await recordOutcome(runId, outcome);
+  } catch (e) {
+    console.error(
+      "[support] couldn't record the outcome:",
+      e instanceof Error ? e.message : e,
+    );
+  }
+}
+
+/**
+ * A send the customer watched fail. They saw an error and may try again;
+ * nothing else has this case. It used to be a line in runtime logs that keep
+ * for minutes — now it's on the row and in Slack.
+ */
+async function noteFailure(
+  runId: string | null,
+  hadRun: boolean,
+  body: SupportCaseRequest,
+  reason: string,
+): Promise<void> {
+  console.error(`[support] send failed for ${body.email}: ${reason}`);
+  await settle(runId, { status: "failed", failure: reason });
+  const where = runId
+    ? `Their answers are saved: Dashboard → Troubleshooting → Submissions (run ${runId.slice(0, 8)}).`
+    : hadRun
+      ? `Their answers could NOT be saved either (database error) — reply to the customer directly.`
+      : `Nothing was saved (agent-console submission).`;
+  await alertSlack(
+    `:warning: Troubleshooting quiz send FAILED for ${body.name} <${body.email}>` +
+      `${body.model ? ` (${body.model})` : ""} — ${reason}. ` +
+      `The customer saw an error and no case exists. ${where}`,
+  );
 }
 
 export function OPTIONS(request: Request) {
@@ -208,8 +310,39 @@ export async function POST(request: Request) {
     );
   }
 
-  // ---- Photos: enforce limits, base64-encode server-side --------------------
   mark("botcheck", t0);
+
+  // ---- Write the run down before anything can go wrong ----------------------
+  // The row used to be written by the browser after a successful send, so a
+  // failed one left nothing: no row, no case, no email, and nothing to find
+  // when the customer asked what happened. The id comes from the browser and
+  // stays the same across retries, so they update one row rather than add.
+  const tRecord = Date.now();
+  const rawRunId = str("runId");
+  const runId = isRunId(rawRunId) ? rawRunId : randomUUID();
+  const ctx = parseRunContext(str("runContext"));
+  const attempt = runRecordFor(
+    runId,
+    str("run"),
+    ctx,
+    { name, email, phone: str("phone") || undefined },
+    str("model") || undefined,
+  );
+  let recordedId: string | null = null;
+  if (attempt) {
+    try {
+      await recordAttempt(attempt);
+      recordedId = runId;
+    } catch (e) {
+      console.error(
+        "[support] couldn't record the attempt:",
+        e instanceof Error ? e.message : e,
+      );
+    }
+  }
+  mark("record", tRecord);
+
+  // ---- Photos: enforce limits, base64-encode server-side --------------------
   const tImages = Date.now();
 
   const files = form
@@ -229,10 +362,9 @@ export async function POST(request: Request) {
   mark("images", tImages);
   const tAi = Date.now();
 
-  const runContext = str("runContext");
   let summary = str("troubleshootingSummary");
-  if (runContext) {
-    const aiSection = await aiSectionFor(runContext, AI_TIMEOUT_MS);
+  if (ctx) {
+    const aiSection = await aiSectionFor(ctx, AI_TIMEOUT_MS);
     if (aiSection) summary = `${summary}\n${aiSection}`.trim();
   }
 
@@ -298,17 +430,20 @@ export async function POST(request: Request) {
     });
   } catch (e) {
     const why = e instanceof Error ? e.message : String(e);
-    console.error("[support] network error:", why);
-    if (await handover(body, images, `Couldn't reach Stopgap — ${why}`)) {
+    const reason = `Couldn't reach Stopgap — ${why}`;
+    if (await handover(body, images, reason)) {
+      await settle(recordedId, { status: "handed_over", failure: reason });
       return withCors(
         NextResponse.json({
           ok: true,
           handedOver: true,
           attachedImages: images.length,
+          runId,
         }),
         request,
       );
     }
+    await noteFailure(recordedId, Boolean(attempt), body, reason);
     return fail("Couldn't reach the support system. Please try again.", 502);
   }
 
@@ -348,6 +483,8 @@ export async function POST(request: Request) {
         }
       }
 
+      await settle(recordedId, { status: "filed", caseId: data.CaseId });
+
       console.log(
         `[support] case #${data.CaseId} filed in ${Date.now() - t0}ms (${marks.join(" ")})`,
       );
@@ -363,17 +500,29 @@ export async function POST(request: Request) {
           ok: true,
           caseId: data.CaseId,
           attachedImages: data.AttachedImages ?? images.length,
+          runId,
         }),
         request,
       );
     }
-    console.error("[support] unexpected 200 body:", JSON.stringify(data));
+    await noteFailure(
+      recordedId,
+      Boolean(attempt),
+      body,
+      `Stopgap answered 200 without a case id: ${JSON.stringify(data)?.slice(0, 200)}`,
+    );
     return fail("The support system returned an unexpected response.", 502);
   }
 
   if (res.status === 400) {
     // 400 body is a plain-text validation message — surface it to the agent.
     const msg = (await res.text().catch(() => "")).trim();
+    await noteFailure(
+      recordedId,
+      Boolean(attempt),
+      body,
+      `Stopgap rejected it (400): ${msg.slice(0, 300) || "no detail"}`,
+    );
     return fail(msg || "The support system rejected the request.", 400);
   }
 
@@ -382,21 +531,21 @@ export async function POST(request: Request) {
   const detail = (await res.text().catch(() => "")).slice(0, 300);
   console.error(`[support] upstream ${res.status}: ${detail}`);
 
-  const rescued = await handover(
-    body,
-    images,
-    `Stopgap answered ${res.status}${detail ? ` — ${detail}` : ""}`,
-  );
+  const reason = `Stopgap answered ${res.status}${detail ? ` — ${detail}` : ""}`;
+  const rescued = await handover(body, images, reason);
   if (rescued) {
+    await settle(recordedId, { status: "handed_over", failure: reason });
     return withCors(
       NextResponse.json({
         ok: true,
         handedOver: true,
         attachedImages: images.length,
+        runId,
       }),
       request,
     );
   }
+  await noteFailure(recordedId, Boolean(attempt), body, reason);
   return fail("Couldn't submit the case. Please try again.", 502);
 }
 

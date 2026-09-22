@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { Diagnosis } from "@/lib/diagnoses/types";
 import { resolveDiagnoses } from "@/lib/diagnoses/resolve";
 import { categories, type Category } from "@/lib/flow";
@@ -20,6 +20,7 @@ import {
 } from "@/lib/flow/engine";
 import { turnstileEnabled } from "@/components/ui/TurnstileWidget";
 import { looksLikeHood, looksLikeRange } from "@/lib/knowledge/productKind";
+import { newRunId } from "@/lib/runId";
 import { findSpec, type SpecMatch } from "@/lib/knowledge/specSheets";
 import type { SelectedOrder } from "@/lib/shopify/types";
 import type { Contact, RunFeedback } from "@/lib/storage/types";
@@ -125,6 +126,10 @@ export function Troubleshooter({
   // outcome, so let them send: the server still decides, and a rejection at
   // least tells them something.
   const [botGaveUp, setBotGaveUp] = useState(false);
+  // The run's name in the database, minted here on the first send and kept
+  // for every retry, so the server can write the run down BEFORE it asks
+  // Stopgap and a failed send still leaves a row someone can find.
+  const runIdRef = useRef<string | null>(null);
 
   /**
    * Whether the server actually checks the pass.
@@ -253,6 +258,7 @@ export function Troubleshooter({
     setAnswers((prev) => ({ ...prev, [id]: value }));
 
   const resetRun = () => {
+    runIdRef.current = null;
     setAnswers({});
     setStepIndex(0);
     setSelectedOrder(null);
@@ -463,6 +469,15 @@ export function Troubleshooter({
       if (botToken) fd.set("turnstileToken", botToken);
       for (const p of processed) fd.append("images", p, p.name);
 
+      // Named by the browser so a retry updates the same row rather than
+      // adding one. The server records the run under this id before it asks
+      // Stopgap anything — a send that fails is no longer a send that never
+      // happened.
+      const runId = runIdRef.current ?? (runIdRef.current = newRunId());
+      fd.set("runId", runId);
+      const run = buildRunPayload(c);
+      if (run) fd.set("run", JSON.stringify(run));
+
       const res = await fetch(apiUrl("/api/support"), {
         method: "POST",
         body: fd,
@@ -498,31 +513,43 @@ export function Troubleshooter({
     }
   };
 
+  /**
+   * The run as it is stored. Sent with the ticket so the server can record it
+   * before filing, and again afterwards (with the PDF) by saveRun.
+   */
+  const buildRunPayload = (c: Contact | null) => {
+    if (!flow || !category || !diagnosis) return null;
+    return {
+      category: category.id,
+      branchKey: diagnosis.branchKey,
+      pathValue: diagnosis.pathValue,
+      model: spec?.model ?? selectedOrder?.product.sku ?? undefined,
+      order: selectedOrder ?? undefined,
+      contact: c ?? undefined,
+      answers: displayAnswers
+        .filter((a) => a.questionId !== "p_order_lookup")
+        .map((a) => ({ prompt: a.prompt, value: a.value })),
+      diagnoses: (diagnosis.diagnoses ?? []).map((d) => ({
+        title: d.title,
+        summary: d.summary,
+        steps: d.steps,
+        partsTools: d.partsTools,
+        escalation: d.escalation,
+      })),
+    };
+  };
+
   /** Store the completed run (no rating on the customer path). */
   const saveRun = async (c: Contact | null) => {
-    if (!flow || !category || !diagnosis) return;
+    const payload = buildRunPayload(c);
+    if (!payload) return;
     try {
       await fetch(apiUrl("/api/runs"), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          category: category.id,
-          branchKey: diagnosis.branchKey,
-          pathValue: diagnosis.pathValue,
-          model: spec?.model ?? selectedOrder?.product.sku ?? undefined,
-          order: selectedOrder ?? undefined,
-          contact: c ?? undefined,
-          answers: displayAnswers
-            .filter((a) => a.questionId !== "p_order_lookup")
-            .map((a) => ({ prompt: a.prompt, value: a.value })),
-          diagnoses: (diagnosis.diagnoses ?? []).map((d) => ({
-            title: d.title,
-            summary: d.summary,
-            steps: d.steps,
-            partsTools: d.partsTools,
-            escalation: d.escalation,
-          })),
-        }),
+        // Same id as the send, so this lands on the row the server already
+        // wrote rather than creating a second one.
+        body: JSON.stringify({ id: runIdRef.current ?? undefined, ...payload }),
       });
     } catch {
       // Analytics only — a failure here must not surface to the customer.

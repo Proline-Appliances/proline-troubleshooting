@@ -48,10 +48,31 @@ function ensureTable(): Promise<unknown> {
       // won't add it to a table that's already there.
       () =>
         db()`ALTER TABLE runs ADD COLUMN IF NOT EXISTS hidden boolean NOT NULL DEFAULT false`,
+    ).then(
+      // What became of the send. Rows used to be written only after Stopgap
+      // accepted a case, so a customer whose send failed left no trace at all
+      // (see recordAttempt). NULL = written the old way, or an agent-console
+      // run that never went through the support route.
+      () =>
+        db()`ALTER TABLE runs
+               ADD COLUMN IF NOT EXISTS status   text,
+               ADD COLUMN IF NOT EXISTS case_id  int,
+               ADD COLUMN IF NOT EXISTS failure  text,
+               ADD COLUMN IF NOT EXISTS attempts int NOT NULL DEFAULT 1`,
     );
   }
   return ensured;
 }
+
+/**
+ * Where a customer's send got to.
+ *
+ *   sending     — recorded, Stopgap not yet answered (or the function died)
+ *   filed       — Stopgap took it; `case_id` is the ticket
+ *   handed_over — Stopgap refused it and the case went to the team by email
+ *   failed      — the customer was shown an error; nothing else has this case
+ */
+export type RunStatus = "sending" | "filed" | "handed_over" | "failed";
 
 interface Row {
   id: string;
@@ -107,7 +128,18 @@ export const postgresStorage: StorageAdapter = {
         ${r.feedback?.rating ?? null}, ${r.feedback?.comment ?? null},
         ${r.agentNotes ?? null}, ${r.pdfUrl ?? null}
       )
-      ON CONFLICT (id) DO NOTHING
+      ON CONFLICT (id) DO UPDATE
+         SET branch_key   = EXCLUDED.branch_key,
+             path_value   = EXCLUDED.path_value,
+             model        = EXCLUDED.model,
+             order_json   = EXCLUDED.order_json,
+             contact_json = EXCLUDED.contact_json,
+             answers      = EXCLUDED.answers,
+             diagnoses    = EXCLUDED.diagnoses,
+             rating       = COALESCE(EXCLUDED.rating, runs.rating),
+             comment      = COALESCE(EXCLUDED.comment, runs.comment),
+             agent_notes  = COALESCE(EXCLUDED.agent_notes, runs.agent_notes),
+             pdf_url      = COALESCE(EXCLUDED.pdf_url, runs.pdf_url)
     `;
   },
 
@@ -119,6 +151,70 @@ export const postgresStorage: StorageAdapter = {
     return rows.map(toRecord);
   },
 };
+
+/**
+ * Write the run down BEFORE asking Stopgap to file it.
+ *
+ * A customer once answered every question and got "couldn't submit" — and
+ * that was the end of it: the row was only ever written after Stopgap said
+ * yes, so a refused or failed send left nothing in the database, nothing in
+ * Stopgap, and nothing to find when they later asked what happened. Now the
+ * attempt is recorded first, with `status = 'sending'`, and recordOutcome
+ * fills in how it ended.
+ *
+ * The id comes from the browser and stays the same across retries, so a
+ * customer who fixes a typo and sends again updates their row rather than
+ * adding another; `attempts` counts how many times they tried.
+ */
+export async function recordAttempt(r: RunRecord): Promise<void> {
+  if (!postgresConfigured()) return;
+  await ensureTable();
+  await db()`
+    INSERT INTO runs (
+      id, created_at, category, branch_key, path_value, model,
+      order_json, contact_json, answers, diagnoses, status, attempts
+    ) VALUES (
+      ${r.id}, ${r.createdAt}, ${r.category}, ${r.branchKey ?? null},
+      ${r.pathValue ?? null}, ${r.model ?? null},
+      ${JSON.stringify(r.order ?? null)}::jsonb,
+      ${JSON.stringify(r.contact ?? null)}::jsonb,
+      ${JSON.stringify(r.answers)}::jsonb,
+      ${JSON.stringify(r.diagnoses)}::jsonb,
+      'sending', 1
+    )
+    ON CONFLICT (id) DO UPDATE
+       SET status       = 'sending',
+           failure      = NULL,
+           attempts     = runs.attempts + 1,
+           branch_key   = EXCLUDED.branch_key,
+           path_value   = EXCLUDED.path_value,
+           model        = EXCLUDED.model,
+           order_json   = EXCLUDED.order_json,
+           contact_json = EXCLUDED.contact_json,
+           answers      = EXCLUDED.answers,
+           diagnoses    = EXCLUDED.diagnoses
+  `;
+}
+
+/** How the send ended — see RunStatus. */
+export async function recordOutcome(
+  id: string,
+  outcome: {
+    status: Exclude<RunStatus, "sending">;
+    caseId?: number;
+    failure?: string;
+  },
+): Promise<void> {
+  if (!postgresConfigured()) return;
+  await ensureTable();
+  await db()`
+    UPDATE runs
+       SET status  = ${outcome.status},
+           case_id = ${outcome.caseId ?? null},
+           failure = ${outcome.failure?.slice(0, 500) ?? null}
+     WHERE id = ${id}
+  `;
+}
 
 /**
  * Retention, in two stages, because contact details and analytics have very
@@ -162,30 +258,43 @@ export async function pruneRuns(opts: {
 /** Aggregate counts for volume monitoring. No personal data leaves here. */
 export async function runStats(days: number): Promise<{
   total: number;
+  /** Sends the customer saw fail, or that were never confirmed either way. */
+  failed: number;
   byDay: { day: string; runs: number }[];
   byCategory: { category: string; runs: number }[];
   byBranch: { category: string; branch: string | null; runs: number }[];
 }> {
   if (!postgresConfigured())
-    return { total: 0, byDay: [], byCategory: [], byBranch: [] };
+    return { total: 0, failed: 0, byDay: [], byCategory: [], byBranch: [] };
   await ensureTable();
   const since = `${days} days`;
 
-  const [total, byDay, byCategory, byBranch] = await Promise.all([
-    db()`SELECT count(*)::int AS n FROM runs WHERE hidden = false AND created_at > now() - (${since})::interval`,
+  // A ticket is a row that reached Stopgap or the team's inbox. Rows written
+  // the old way (status NULL) were only ever saved after Stopgap said yes.
+  const [total, failed, byDay, byCategory, byBranch] = await Promise.all([
+    db()`SELECT count(*)::int AS n FROM runs
+          WHERE hidden = false AND created_at > now() - (${since})::interval
+            AND coalesce(status, 'filed') IN ('filed', 'handed_over')`,
+    db()`SELECT count(*)::int AS n FROM runs
+          WHERE hidden = false AND created_at > now() - (${since})::interval
+            AND status IN ('failed', 'sending')`,
     db()`SELECT to_char(date_trunc('day', created_at), 'YYYY-MM-DD') AS day, count(*)::int AS runs
            FROM runs WHERE hidden = false AND created_at > now() - (${since})::interval
+            AND coalesce(status, 'filed') IN ('filed', 'handed_over')
           GROUP BY 1 ORDER BY 1 DESC`,
     db()`SELECT category, count(*)::int AS runs
            FROM runs WHERE hidden = false AND created_at > now() - (${since})::interval
+            AND coalesce(status, 'filed') IN ('filed', 'handed_over')
           GROUP BY 1 ORDER BY 2 DESC`,
     db()`SELECT category, branch_key AS branch, count(*)::int AS runs
            FROM runs WHERE hidden = false AND created_at > now() - (${since})::interval
+            AND coalesce(status, 'filed') IN ('filed', 'handed_over')
           GROUP BY 1, 2 ORDER BY 3 DESC`,
   ]);
 
   return {
     total: (total as { n: number }[])[0]?.n ?? 0,
+    failed: (failed as { n: number }[])[0]?.n ?? 0,
     byDay: byDay as { day: string; runs: number }[],
     byCategory: byCategory as { category: string; runs: number }[],
     byBranch: byBranch as { category: string; branch: string | null; runs: number }[],
@@ -208,6 +317,11 @@ export interface RunSummary {
   name: string | null;
   email: string | null;
   hidden: boolean;
+  /** NULL for rows written before outcomes were tracked, and for agent runs. */
+  status: RunStatus | null;
+  caseId: number | null;
+  failure: string | null;
+  attempts: number;
 }
 
 export async function listRuns(days: number, limit = 300): Promise<RunSummary[]> {
@@ -222,7 +336,11 @@ export async function listRuns(days: number, limit = 300): Promise<RunSummary[]>
            model,
            contact_json ->> 'name'  AS name,
            contact_json ->> 'email' AS email,
-           hidden
+           hidden,
+           status,
+           case_id,
+           failure,
+           attempts
       FROM runs
      WHERE created_at > now() - (${`${days} days`})::interval
      ORDER BY created_at DESC
@@ -236,6 +354,10 @@ export async function listRuns(days: number, limit = 300): Promise<RunSummary[]>
     name: string | null;
     email: string | null;
     hidden: boolean;
+    status: RunStatus | null;
+    case_id: number | null;
+    failure: string | null;
+    attempts: number | null;
   }[];
 
   return rows.map((r) => ({
@@ -247,6 +369,10 @@ export async function listRuns(days: number, limit = 300): Promise<RunSummary[]>
     name: r.name,
     email: r.email,
     hidden: r.hidden,
+    status: r.status,
+    caseId: r.case_id,
+    failure: r.failure,
+    attempts: r.attempts ?? 1,
   }));
 }
 
