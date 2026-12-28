@@ -12,11 +12,12 @@ import { postgresConfigured, pruneRuns } from "@/lib/storage/postgres";
  *
  * Customer videos are pruned here too. They live in blob storage rather than
  * the database, but they're personal data on the same footing as the rest, and
- * nothing references them once the case is closed.
+ * the case in Stopgap only links to them.
  *
  * Defaults: strip personal data at 90 days, delete the row at 730, delete
- * videos at 90. Override with RUN_PII_RETENTION_DAYS / RUN_RETENTION_DAYS /
- * VIDEO_RETENTION_DAYS.
+ * videos at 365 (a year: Stopgap cannot hold video itself, so the link in the
+ * case is the only record). Override with RUN_PII_RETENTION_DAYS /
+ * RUN_RETENTION_DAYS / VIDEO_RETENTION_DAYS.
  */
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -43,7 +44,7 @@ export async function GET(request: Request) {
 
   const piiDays = num(process.env.RUN_PII_RETENTION_DAYS, 90);
   const deleteDays = num(process.env.RUN_RETENTION_DAYS, 730);
-  const videoDays = num(process.env.VIDEO_RETENTION_DAYS, 90);
+  const videoDays = num(process.env.VIDEO_RETENTION_DAYS, 365);
 
   // Stored files are pruned even with no database configured — they live
   // outside it, and skipping them would leave them there forever. Videos go on

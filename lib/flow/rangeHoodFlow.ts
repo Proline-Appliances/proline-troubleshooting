@@ -1,5 +1,5 @@
 import { CONTACT_QUESTION_ID, NO_ORDER_VALUE } from "./constants";
-import type { CategoryFlow, Option, Question } from "./types";
+import type { CategoryFlow, FollowUp, Option, Question } from "./types";
 
 // ---------------------------------------------------------------------------
 // Range Hood flow — transcribed verbatim from the "Proline General
@@ -47,6 +47,57 @@ const uploadChecklist = o(
   "Video showing the hood operating while smoke is being produced",
 );
 
+// The rest of what support asks for by email on an airflow or blower case
+// (flexible vs rigid, where the elbows are, roof vs wall, cap size, dampers).
+// Shared so the airflow, blower and noise branches word them identically.
+const ductMaterial = (id: string): Question => ({
+  id,
+  prompt: "Is the ducting flexible or rigid?",
+  helpText:
+    "Rigid duct is smooth, solid metal pipe. Flexible duct is ribbed and bends like a dryer hose. Flexible duct slows air down and can make the blower louder, so it matters which one you have. Choose Both if part of the run is each kind.",
+  type: "single",
+  options: o("Flexible", "Rigid", "Both", "Unsure"),
+});
+
+const elbowLocation = (id: string): FollowUp => ({
+  id,
+  prompt:
+    "Where are the elbows located in relation to the hood and the roof or wall outlet?",
+  showWhen: ["1", "2", "3", "4"],
+  placeholder: "e.g. one right above the hood, one just before the roof",
+});
+
+const ductExit = (id: string): Question => ({
+  id,
+  prompt: "Does the ducting exit through the roof or a side wall?",
+  type: "single",
+  options: o("Roof", "Side wall", "Unsure"),
+});
+
+const capSize = (id: string): Question => ({
+  id,
+  prompt: "What size is the roof cap or wall termination?",
+  type: "text",
+  optional: true,
+  placeholder: "Size in inches, if you know it",
+});
+
+const dampers = (id: string): Question => ({
+  id,
+  prompt: "Are there any dampers in your duct system?",
+  helpText:
+    "A damper is a flap inside the duct that opens when the hood runs and closes when it's off, to keep outside air from coming back in. There is often one right on top of the hood and sometimes another at the roof or wall cap. One that sticks or sits too close to the blower can cause weak airflow or noise.",
+  type: "single",
+  options: o("Yes", "No", "Unsure"),
+  followUp: {
+    id: `${id}_where`,
+    prompt:
+      "If yes, where are the dampers located in relation to the hood and the roof or wall outlet?",
+    showWhen: ["yes"],
+    placeholder: "Describe here…",
+  },
+});
+
 // The ducting block for the Blower and Vibration / Noise branches.
 //
 // Support asked for it: even when the fault is plainly the blower (blades
@@ -54,7 +105,8 @@ const uploadChecklist = o(
 // replacement ships, or the new motor goes into the same restrictive duct run
 // and fails the same way. These used to be asked only under Hood Performance,
 // so every blower case cost an extra email. Same wording and help text as that
-// branch; every question can be answered "Unsure".
+// branch; every choice question can be answered "Unsure" and the typed ones
+// are optional.
 const ductQuestions = (prefix: string): Question[] => [
   {
     id: `${prefix}_duct_size`,
@@ -64,6 +116,7 @@ const ductQuestions = (prefix: string): Question[] => [
     type: "multi",
     options: o('8"', '10"', '12"', "Other", "Unsure"),
   },
+  ductMaterial(`${prefix}_duct_material`),
   {
     id: `${prefix}_duct_length`,
     prompt:
@@ -85,6 +138,7 @@ const ductQuestions = (prefix: string): Question[] => [
       "An elbow is a bend in the ductwork \u2014 a 90\u00b0 elbow is a right-angle turn. Each one slows airflow noticeably, so the count matters. Count the turns between the hood and where the duct exits your house. Choose Unsure if the run is hidden.",
     type: "multi",
     options: o("0", "1", "2", "3", "4+", "Unsure"),
+    followUp: elbowLocation(`${prefix}_duct_elbows_where`),
   },
   {
     id: `${prefix}_duct_reductions`,
@@ -100,6 +154,7 @@ const ductQuestions = (prefix: string): Question[] => [
       placeholder: "Describe here…",
     },
   },
+  ductExit(`${prefix}_duct_exit`),
   {
     id: `${prefix}_duct_cap`,
     prompt: "What type of termination cap is installed?",
@@ -114,12 +169,22 @@ const ductQuestions = (prefix: string): Question[] => [
       "Unsure",
     ),
   },
+  capSize(`${prefix}_duct_cap_size`),
   {
     id: `${prefix}_duct_air_at_cap`,
     prompt:
       "Can air be felt exiting the roof or wall cap while the hood is operating?",
     type: "single",
     options: o("Yes", "No", "Unsure"),
+  },
+  dampers(`${prefix}_duct_dampers`),
+  {
+    id: `${prefix}_mount_height`,
+    prompt:
+      "What is the approximate distance from the cooking surface to the bottom of the hood?",
+    type: "text",
+    optional: true,
+    placeholder: "Distance in inches",
   },
 ];
 
@@ -320,6 +385,7 @@ export const rangeHoodFlow: CategoryFlow = {
               type: "multi",
               options: o('8"', '10"', '12"', "Other", "Unsure"),
             },
+            ductMaterial("hp_in_duct_material"),
             {
               id: "hp_in_q18",
               legacyLabel: "QUESTION 18",
@@ -343,6 +409,7 @@ export const rangeHoodFlow: CategoryFlow = {
                 "An elbow is a bend in the ductwork \u2014 a 90\u00b0 elbow is a right-angle turn. Each one slows airflow noticeably, so the count matters. Count the turns between the hood and where the duct exits your house. Choose Unsure if the run is hidden.",
               type: "multi",
               options: o("0", "1", "2", "3", "4+", "Unsure"),
+              followUp: elbowLocation("hp_in_duct_elbows_where"),
             },
             {
               id: "hp_in_q20",
@@ -359,6 +426,7 @@ export const rangeHoodFlow: CategoryFlow = {
                 placeholder: "Describe here…",
               },
             },
+            ductExit("hp_in_duct_exit"),
             {
               id: "hp_in_q21",
               legacyLabel: "QUESTION 21",
@@ -374,6 +442,7 @@ export const rangeHoodFlow: CategoryFlow = {
                 "Unsure",
               ),
             },
+            capSize("hp_in_duct_cap_size"),
             {
               id: "hp_in_q22",
               legacyLabel: "QUESTION 22",
@@ -382,6 +451,7 @@ export const rangeHoodFlow: CategoryFlow = {
               type: "single",
               options: o("Yes", "No", "Unsure"),
             },
+            dampers("hp_in_duct_dampers"),
             {
               id: "hp_in_q23",
               legacyLabel: "QUESTION 23",
@@ -522,6 +592,7 @@ export const rangeHoodFlow: CategoryFlow = {
               type: "multi",
               options: o('8"', '10"', '12"', "Other", "Unsure"),
             },
+            ductMaterial("hp_out_duct_material"),
             {
               id: "hp_out_q18",
               legacyLabel: "QUESTION 18",
@@ -552,6 +623,7 @@ export const rangeHoodFlow: CategoryFlow = {
                 "An elbow is a bend in the ductwork \u2014 a 90\u00b0 elbow is a right-angle turn. Each one slows airflow noticeably, so the count matters. Count the turns between the hood and where the duct exits your house. Choose Unsure if the run is hidden.",
               type: "multi",
               options: o("0", "1", "2", "3", "4+", "Unsure"),
+              followUp: elbowLocation("hp_out_duct_elbows_where"),
             },
             {
               id: "hp_out_q21",
@@ -568,6 +640,7 @@ export const rangeHoodFlow: CategoryFlow = {
                 placeholder: "Describe here…",
               },
             },
+            ductExit("hp_out_duct_exit"),
             {
               id: "hp_out_q22",
               legacyLabel: "QUESTION 22",
@@ -584,6 +657,7 @@ export const rangeHoodFlow: CategoryFlow = {
                 "Unsure",
               ),
             },
+            capSize("hp_out_duct_cap_size"),
             {
               id: "hp_out_q23",
               legacyLabel: "QUESTION 23",
@@ -592,6 +666,7 @@ export const rangeHoodFlow: CategoryFlow = {
               type: "single",
               options: o("Yes", "No", "Unsure"),
             },
+            dampers("hp_out_duct_dampers"),
             {
               id: "hp_out_q24",
               legacyLabel: "QUESTION 24",
@@ -683,6 +758,10 @@ export const rangeHoodFlow: CategoryFlow = {
           prompt: "Upload a video showing the blower operation.",
           type: "upload",
           optional: true,
+          options: o(
+            "Video showing the blower operating",
+            "Photo of the roof or wall termination cap",
+          ),
         },
       ],
     },
@@ -891,6 +970,10 @@ export const rangeHoodFlow: CategoryFlow = {
           prompt: "Upload video with sound showing the issue.",
           type: "upload",
           optional: true,
+          options: o(
+            "Video with sound showing the issue",
+            "Photo of the roof or wall termination cap",
+          ),
         },
       ],
     },
