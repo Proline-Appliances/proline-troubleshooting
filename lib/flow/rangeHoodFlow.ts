@@ -47,6 +47,82 @@ const uploadChecklist = o(
   "Video showing the hood operating while smoke is being produced",
 );
 
+// The ducting block for the Blower and Vibration / Noise branches.
+//
+// Support asked for it: even when the fault is plainly the blower (blades
+// scraping, a dead motor), the install has to be ruled out before a
+// replacement ships, or the new motor goes into the same restrictive duct run
+// and fails the same way. These used to be asked only under Hood Performance,
+// so every blower case cost an extra email. Same wording and help text as that
+// branch; every question can be answered "Unsure".
+const ductQuestions = (prefix: string): Question[] => [
+  {
+    id: `${prefix}_duct_size`,
+    prompt: "What duct size is installed?",
+    helpText:
+      "The round metal pipe carrying air from the hood to the outside. Look above the hood or in the cabinet: the size is the pipe's diameter, usually stamped on it. Most Proline hoods use 8 or 10 inch. If you can't see it, choose Unsure \u2014 it isn't worth climbing for.",
+    type: "multi",
+    options: o('8"', '10"', '12"', "Other", "Unsure"),
+  },
+  {
+    id: `${prefix}_duct_length`,
+    prompt:
+      "What is the approximate total duct length from the hood to the termination?",
+    type: "multi",
+    options: o(
+      "Less than 10 feet",
+      "10–20 feet",
+      "20–30 feet",
+      "30–40 feet",
+      "More than 40 feet",
+      "Unsure",
+    ),
+  },
+  {
+    id: `${prefix}_duct_elbows`,
+    prompt: "How many 90° elbows are in the duct system?",
+    helpText:
+      "An elbow is a bend in the ductwork \u2014 a 90\u00b0 elbow is a right-angle turn. Each one slows airflow noticeably, so the count matters. Count the turns between the hood and where the duct exits your house. Choose Unsure if the run is hidden.",
+    type: "multi",
+    options: o("0", "1", "2", "3", "4+", "Unsure"),
+  },
+  {
+    id: `${prefix}_duct_reductions`,
+    prompt: "Are there any duct size reductions in the duct system?",
+    helpText:
+      "A reduction is where the duct narrows \u2014 for example an 8 inch pipe stepping down to 6 inch. It's a common cause of weak airflow and noise, and often happens where new ductwork meets older pipework.",
+    type: "multi",
+    options: o("Yes", "No", "Unsure"),
+    followUp: {
+      id: `${prefix}_duct_reductions_desc`,
+      prompt: "If yes, please describe the reduction(s).",
+      showWhen: ["yes"],
+      placeholder: "Describe here…",
+    },
+  },
+  {
+    id: `${prefix}_duct_cap`,
+    prompt: "What type of termination cap is installed?",
+    helpText:
+      "The cover where the duct exits your house \u2014 on the roof or through an exterior wall. It usually has a flap or louvers that open when the hood runs. If you're unsure, a photo of the outside of your house at that spot tells us what we need.",
+    type: "multi",
+    options: o(
+      "Roof Cap",
+      "Wall Cap",
+      "Gooseneck",
+      "Custom Fabricated Cap",
+      "Unsure",
+    ),
+  },
+  {
+    id: `${prefix}_duct_air_at_cap`,
+    prompt:
+      "Can air be felt exiting the roof or wall cap while the hood is operating?",
+    type: "single",
+    options: o("Yes", "No", "Unsure"),
+  },
+];
+
 export const rangeHoodFlow: CategoryFlow = {
   productInfo: [
     {
@@ -266,7 +342,7 @@ export const rangeHoodFlow: CategoryFlow = {
               helpText:
                 "An elbow is a bend in the ductwork \u2014 a 90\u00b0 elbow is a right-angle turn. Each one slows airflow noticeably, so the count matters. Count the turns between the hood and where the duct exits your house. Choose Unsure if the run is hidden.",
               type: "multi",
-              options: o("0", "1", "2", "3", "4+"),
+              options: o("0", "1", "2", "3", "4+", "Unsure"),
             },
             {
               id: "hp_in_q20",
@@ -475,7 +551,7 @@ export const rangeHoodFlow: CategoryFlow = {
               helpText:
                 "An elbow is a bend in the ductwork \u2014 a 90\u00b0 elbow is a right-angle turn. Each one slows airflow noticeably, so the count matters. Count the turns between the hood and where the duct exits your house. Choose Unsure if the run is hidden.",
               type: "multi",
-              options: o("0", "1", "2", "3", "4+"),
+              options: o("0", "1", "2", "3", "4+", "Unsure"),
             },
             {
               id: "hp_out_q21",
@@ -600,6 +676,7 @@ export const rangeHoodFlow: CategoryFlow = {
           type: "multi",
           options: o("Yes", "No"),
         },
+        ...ductQuestions("blower"),
         {
           id: "blower_q10",
           legacyLabel: "QUESTION 10",
@@ -807,6 +884,7 @@ export const rangeHoodFlow: CategoryFlow = {
           type: "multi",
           options: o("Yes", "No", "Not Tested"),
         },
+        ...ductQuestions("vib"),
         {
           id: "vib_q9",
           legacyLabel: "QUESTION 9",
