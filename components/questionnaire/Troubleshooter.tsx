@@ -28,7 +28,12 @@ import type { Answers, AnswerValue, AppMode } from "@/lib/types";
 import { apiUrl } from "@/lib/apiBase";
 import { Panel } from "@/components/ui/Panel";
 import { downscaleImage } from "@/lib/images/downscale";
-import { videoLinksNote, type VideoUpload } from "@/lib/support/videoUpload";
+import {
+  stopgapAttachments,
+  videoLinksNote,
+  type VideoUpload,
+} from "@/lib/support/videoUpload";
+import { MAX_CASE_FILES } from "@/lib/support/stopgapUpload";
 import {
   attachmentNote,
   fitToBudget,
@@ -413,10 +418,13 @@ export function Troubleshooter({
     setSendError(null);
     setPhase("sending");
     try {
-      // Video is never uploaded — Stopgap only takes images, and a phone or
-      // drone clip is large enough to kill the request outright. It's named in
-      // the ticket instead so the agent can ask for it.
-      const plan = planAttachments(photos);
+      // Video never travels in this request — a phone or drone clip is large
+      // enough to kill it outright. It was uploaded when it was picked; what
+      // goes with the case is a link and, for clips that reached Stopgap, a
+      // reference that attaches the file. Stopgap allows eight files a case,
+      // photos and videos together, so each attached video takes a photo slot.
+      const attached = stopgapAttachments(allVideos).slice(0, MAX_CASE_FILES);
+      const plan = planAttachments(photos, MAX_CASE_FILES - attached.length);
       const summary = buildSummary(
         selectedOrder,
         c,
@@ -468,6 +476,8 @@ export function Troubleshooter({
       if (runContext) fd.set("runContext", runContext);
       if (botToken) fd.set("turnstileToken", botToken);
       for (const p of processed) fd.append("images", p, p.name);
+      if (attached.length)
+        fd.set("uploadedAttachments", JSON.stringify(attached));
 
       // Named by the browser so a retry updates the same row rather than
       // adding one. The server records the run under this id before it asks

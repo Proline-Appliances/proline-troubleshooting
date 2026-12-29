@@ -1,10 +1,10 @@
 // Deciding what actually travels with a support case.
 //
-// Photos are attached to the ticket directly. Video is not: Stopgap only takes
-// images, and a phone or drone clip is large enough to kill the request before
-// the server sees it — which reached the customer as "we couldn't send your
-// request" on the final step. Video goes straight from the browser to blob
-// storage instead, and the ticket carries a link (lib/support/videoUpload.ts).
+// Photos are attached to the ticket directly. Video is not: a phone or drone
+// clip is large enough to kill the request before the server sees it — which
+// reached the customer as "we couldn't send your request" on the final step.
+// Video goes straight from the browser to storage instead, ours and Stopgap's,
+// and the ticket carries a link (lib/support/videoUpload.ts).
 //
 // The video branch below is a backstop for a clip that slips through as a
 // regular file — it's named for the agent rather than uploaded.
@@ -29,7 +29,11 @@ export interface AttachmentPlan {
  * (see fitToBudget) — a 4 MB phone photo compresses to a few hundred KB, so
  * judging it at full size would discard photos that would have fitted easily.
  */
-export function planAttachments(files: File[]): AttachmentPlan {
+export function planAttachments(
+  files: File[],
+  /** Stopgap counts photos and videos together, so videos use up slots. */
+  maxImages: number = MAX_IMAGES,
+): AttachmentPlan {
   const images: File[] = [];
   const videoNames: string[] = [];
   const droppedNames: string[] = [];
@@ -39,7 +43,7 @@ export function planAttachments(files: File[]): AttachmentPlan {
       videoNames.push(f.name);
       continue;
     }
-    if (images.length >= MAX_IMAGES) {
+    if (images.length >= Math.max(0, Math.min(maxImages, MAX_IMAGES))) {
       droppedNames.push(f.name);
       continue;
     }
@@ -82,7 +86,7 @@ export function attachmentNote(plan: AttachmentPlan): string {
   if (plan.droppedNames.length) {
     lines.push(
       "",
-      "PHOTOS NOT ATTACHED (request too large)",
+      "PHOTOS NOT ATTACHED (too many files or request too large)",
       ...plan.droppedNames.map((n) => `- ${n}`),
     );
   }

@@ -9,7 +9,8 @@ import { isVideo, uploadVideo, type VideoUpload } from "@/lib/support/videoUploa
  *
  * Photos are held as File objects and attached to the support case at the end.
  * Video takes a different path: it starts uploading to storage the instant it's
- * picked, and only the resulting link travels with the case. Sending video
+ * picked — to our storage for a link and to Stopgap for the case's Files tab —
+ * and only those references travel with the case. Sending video
  * bytes through the form is what used to break submissions outright — a phone
  * clip is far larger than a serverless request body allows, so the customer
  * answered everything and then got an error.
@@ -69,7 +70,9 @@ export function UploadStub({
 
     for (const clip of clips) {
       void uploadVideo(clip, (p) => patch(clip.name, { progress: p }))
-        .then((url) => patch(clip.name, { status: "done", progress: 100, url }))
+        .then(({ url, stopgap }) =>
+          patch(clip.name, { status: "done", progress: 100, url, stopgap }),
+        )
         .catch((e) => {
           console.error("[upload] video failed:", e);
           patch(clip.name, { status: "failed" });

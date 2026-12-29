@@ -5,6 +5,7 @@ import {
 } from "@vercel/blob/client";
 import { NextResponse } from "next/server";
 import { corsPreflight, withCors } from "@/lib/cors";
+import { MAX_VIDEO_BYTES, VIDEO_TYPES } from "@/lib/support/stopgapUpload";
 
 /**
  * Hands the browser a short-lived, tightly-scoped URL so it can upload video
@@ -25,17 +26,10 @@ import { corsPreflight, withCors } from "@/lib/cors";
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-const ALLOWED = [
-  "video/mp4",
-  "video/quicktime",
-  "video/x-m4v",
-  "video/webm",
-  "video/x-matroska",
-  "video/3gpp",
-];
+const ALLOWED = VIDEO_TYPES;
 
 // Long enough for a drone clip, low enough that this isn't free file hosting.
-const MAX_BYTES = 500 * 1024 * 1024;
+const MAX_BYTES = MAX_VIDEO_BYTES;
 
 // The signature only has to survive the upload it was issued for.
 const VALID_FOR_MS = 60 * 60 * 1000;

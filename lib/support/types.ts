@@ -19,6 +19,15 @@ export interface SupportCaseRequest {
   orderNumber?: string;
   troubleshootingSummary?: string;
   images?: SupportImage[];
+  /**
+   * Large files the browser already uploaded to Stopgap's storage (see
+   * lib/support/stopgapUpload.ts). Naming them here attaches them to the case.
+   */
+  uploadedAttachments?: {
+    BlobId: string;
+    FileName: string;
+    ContentType: string;
+  }[];
 }
 
 /** Success shape (HTTP 200) returned by the Proline support API. */

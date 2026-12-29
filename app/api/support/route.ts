@@ -25,6 +25,7 @@ import type {
   SupportCaseRequest,
   SupportImage,
 } from "@/lib/support/types";
+import { MAX_CASE_FILES, parseAttachments } from "@/lib/support/stopgapUpload";
 
 // Server-side only: the X-Api-Key never reaches the browser. The client POSTs a
 // multipart form here; we validate, base64-encode photos, and forward JSON to
@@ -345,12 +346,17 @@ export async function POST(request: Request) {
   // ---- Photos: enforce limits, base64-encode server-side --------------------
   const tImages = Date.now();
 
+  // Videos the browser already uploaded to Stopgap's storage. Stopgap counts
+  // photos and videos together, so each one takes a photo slot.
+  const attachments = parseAttachments(str("uploadedAttachments"));
+  const imageSlots = Math.min(MAX_IMAGES, MAX_CASE_FILES - attachments.length);
+
   const files = form
     .getAll("images")
     .filter((f): f is File => f instanceof File);
   const images: SupportImage[] = [];
   for (const f of files) {
-    if (images.length >= MAX_IMAGES) break;
+    if (images.length >= imageSlots) break;
     const contentType = f.type || "";
     if (!IMAGE_TYPES.has(contentType)) continue; // non-image → ignore
     if (f.size === 0 || f.size > MAX_IMAGE_BYTES) continue; // oversized → ignore
@@ -379,6 +385,13 @@ export async function POST(request: Request) {
     orderNumber: str("orderNumber") || undefined,
     troubleshootingSummary: summary || undefined,
     images: images.length ? images : undefined,
+    uploadedAttachments: attachments.length
+      ? attachments.map((a) => ({
+          BlobId: a.blobId,
+          FileName: a.fileName,
+          ContentType: a.contentType,
+        }))
+      : undefined,
   };
 
   // ---- Debug capture --------------------------------------------------------
@@ -420,14 +433,53 @@ export async function POST(request: Request) {
   const tStopgap = Date.now();
 
   // ---- Forward to the Proline support API with the key ----------------------
-  let res: Response;
-  try {
-    res = await fetch(SUPPORT_URL, {
+  const send = () =>
+    fetch(SUPPORT_URL, {
       method: "POST",
       headers: { "Content-Type": "application/json", "X-Api-Key": key },
       body: JSON.stringify(body),
       cache: "no-store",
     });
+
+  let res: Response;
+  let videosDropped = false;
+  try {
+    res = await send();
+
+    // A video reference Stopgap can't honour (the file was cleaned up after a
+    // week, the upload never completed, the name doesn't match) must not cost
+    // the customer the case. Try once more without the files: the case text
+    // still carries our own link to each video. 401/403 are about the key, not
+    // the files, so a second try would change nothing.
+    if (
+      attachments.length &&
+      res.status !== 200 &&
+      res.status !== 401 &&
+      res.status !== 403
+    ) {
+      const why = (await res.clone().text().catch(() => "")).trim().slice(0, 300);
+      console.error(
+        `[support] Stopgap answered ${res.status} to a case with ${attachments.length} uploaded video file(s) at ${new Date().toISOString()}: ${why || "(empty body)"} — retrying without them`,
+      );
+      const first = res;
+      body.uploadedAttachments = undefined;
+      body.troubleshootingSummary = [
+        body.troubleshootingSummary ?? "",
+        "",
+        "VIDEO FILES NOT ATTACHED TO THIS CASE",
+        `Stopgap would not take the uploaded video file(s) (answered ${first.status}${why ? `: ${why}` : ""}).`,
+        "Use the link(s) under VIDEO FROM THE CUSTOMER, or ask the customer to send the video.",
+      ]
+        .join("\n")
+        .trim();
+      try {
+        res = await send();
+        videosDropped = true;
+      } catch {
+        // Couldn't even retry: answer for the first response as usual.
+        res = first;
+      }
+    }
   } catch (e) {
     const why = e instanceof Error ? e.message : String(e);
     const reason = `Couldn't reach Stopgap — ${why}`;
@@ -486,7 +538,7 @@ export async function POST(request: Request) {
       await settle(recordedId, { status: "filed", caseId: data.CaseId });
 
       console.log(
-        `[support] case #${data.CaseId} filed in ${Date.now() - t0}ms (${marks.join(" ")})`,
+        `[support] case #${data.CaseId} filed in ${Date.now() - t0}ms (${marks.join(" ")}) videoFiles=${videosDropped ? `0 of ${attachments.length}, dropped on retry` : attachments.length}`,
       );
 
       // Correlates the logged request above with the case it created.
