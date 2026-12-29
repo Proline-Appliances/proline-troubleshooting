@@ -448,8 +448,8 @@ export async function POST(request: Request) {
 
     // A video reference Stopgap can't honour (the file was cleaned up after a
     // week, the upload never completed, the name doesn't match) must not cost
-    // the customer the case. Try once more without the files: the case text
-    // still carries our own link to each video. 401/403 are about the key, not
+    // the customer the case. Try once more without the files, and say so in
+    // the case so the agent knows to ask. 401/403 are about the key, not
     // the files, so a second try would change nothing.
     if (
       attachments.length &&
@@ -468,7 +468,7 @@ export async function POST(request: Request) {
         "",
         "VIDEO FILES NOT ATTACHED TO THIS CASE",
         `Stopgap would not take the uploaded video file(s) (answered ${first.status}${why ? `: ${why}` : ""}).`,
-        "Use the link(s) under VIDEO FROM THE CUSTOMER, or ask the customer to send the video.",
+        "Ignore any \"see this case's Files tab\" note above: ask the customer to send the video again.",
       ]
         .join("\n")
         .trim();

@@ -14,10 +14,12 @@ import type {
 // how you lose the ticket they already did the work for. They carry on
 // answering questions while it uploads in the background.
 //
-// Each clip goes to two places at once. Our own storage gives the agent a link
-// in the case text; Stopgap's storage puts the file under the case's Files tab,
-// so it is on record with the case. Either one alone is enough for the agent to
-// see the video, so one failing does not fail the upload.
+// A clip goes to Stopgap's storage, which puts it under the case's Files tab.
+// For a day it also went to our own storage for a link in the case text; that
+// second copy was dropped on 2026-12-29 once Stopgap confirmed the files arrive
+// whole, because it made every customer upload their video twice. Our storage
+// is now only the fallback when Stopgap won't take a file. To bring the link
+// back for every video, upload to both in uploadVideo and return both.
 
 export type VideoStatus = "uploading" | "done" | "failed";
 
@@ -27,9 +29,9 @@ export interface VideoUpload {
   status: VideoStatus;
   /** 0-100 while uploading. */
   progress: number;
-  /** Set once the upload finishes — this is what the agent clicks. */
+  /** Set only when the clip went to our storage instead: a link for the agent. */
   url?: string;
-  /** Set when the clip also reached Stopgap, to be attached when the case is filed. */
+  /** Set when the clip reached Stopgap, to be attached when the case is filed. */
   stopgap?: StopgapAttachment;
 }
 
@@ -44,46 +46,18 @@ export async function uploadVideo(
   file: File,
   onProgress: (percentage: number) => void,
 ): Promise<VideoResult> {
-  // One bar for both uploads: the average of whichever are still alive, so a
-  // failed leg doesn't hold the bar at half forever.
-  const legs = { link: 0, stopgap: 0 };
-  const dead = { link: false, stopgap: false };
-  const report = () => {
-    const alive = (["link", "stopgap"] as const).filter((k) => !dead[k]);
-    if (alive.length === 0) return;
-    onProgress(
-      Math.round(alive.reduce((sum, k) => sum + legs[k], 0) / alive.length),
-    );
-  };
-  const track = (leg: "link" | "stopgap") => (percentage: number) => {
-    legs[leg] = percentage;
-    report();
-  };
-  const lost = (leg: "link" | "stopgap") => (e: unknown) => {
-    dead[leg] = true;
-    report();
-    throw e;
-  };
-
-  const [link, stopgap] = await Promise.allSettled([
-    uploadForLink(file, track("link")).catch(lost("link")),
-    uploadToStopgap(file, track("stopgap")).catch(lost("stopgap")),
-  ]);
-
-  if (link.status === "rejected")
-    console.error("[upload] video link upload failed:", link.reason);
-  if (stopgap.status === "rejected")
-    console.error("[upload] video upload to Stopgap failed:", stopgap.reason);
-  if (link.status === "rejected" && stopgap.status === "rejected")
-    throw link.reason;
-
-  return {
-    url: link.status === "fulfilled" ? link.value : undefined,
-    stopgap: stopgap.status === "fulfilled" ? stopgap.value : undefined,
-  };
+  try {
+    return { stopgap: await uploadToStopgap(file, onProgress) };
+  } catch (e) {
+    // Stopgap wouldn't take it. Don't lose the video over that: put it in our
+    // own storage and give the agent a link, the way every video used to go.
+    console.error("[upload] video upload to Stopgap failed, using a link:", e);
+    onProgress(0);
+    return { url: await uploadForLink(file, onProgress) };
+  }
 }
 
-/** Our own storage: the link the agent clicks in the case text. */
+/** Our own storage: a link for the case text. The fallback, not the norm. */
 async function uploadForLink(
   file: File,
   onProgress: (percentage: number) => void,
@@ -161,7 +135,7 @@ export function stopgapAttachments(videos: VideoUpload[]): StopgapAttachment[] {
   );
 }
 
-/** The agent-facing block naming each video and where to watch it. */
+/** The agent-facing block naming each video and where to find it. */
 export function videoLinksNote(videos: VideoUpload[]): string {
   if (videos.length === 0) return "";
   const lines = ["", "VIDEO FROM THE CUSTOMER"];
@@ -169,8 +143,7 @@ export function videoLinksNote(videos: VideoUpload[]): string {
     if (v.status === "done" && v.url) {
       lines.push(`- ${v.name}`, `  ${v.url}`);
     } else if (v.status === "done" && v.stopgap) {
-      // Reached Stopgap but not our own storage: no link to give.
-      lines.push(`- ${v.name} — no link; see this case's Files tab`);
+      lines.push(`- ${v.name} (attached: see this case's Files tab)`);
     } else {
       lines.push(`- ${v.name} — upload did not finish; ask them to send it`);
     }

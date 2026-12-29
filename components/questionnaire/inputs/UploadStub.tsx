@@ -9,8 +9,8 @@ import { isVideo, uploadVideo, type VideoUpload } from "@/lib/support/videoUploa
  *
  * Photos are held as File objects and attached to the support case at the end.
  * Video takes a different path: it starts uploading to storage the instant it's
- * picked — to our storage for a link and to Stopgap for the case's Files tab —
- * and only those references travel with the case. Sending video
+ * picked, to Stopgap's storage for the case's Files tab, and only a reference
+ * to it travels with the case. Sending video
  * bytes through the form is what used to break submissions outright — a phone
  * clip is far larger than a serverless request body allows, so the customer
  * answered everything and then got an error.

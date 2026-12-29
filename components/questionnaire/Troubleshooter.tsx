@@ -420,8 +420,8 @@ export function Troubleshooter({
     try {
       // Video never travels in this request — a phone or drone clip is large
       // enough to kill it outright. It was uploaded when it was picked; what
-      // goes with the case is a link and, for clips that reached Stopgap, a
-      // reference that attaches the file. Stopgap allows eight files a case,
+      // goes with the case is a reference that attaches the file in Stopgap
+      // (or a link, if it had to go to our storage). Eight files a case,
       // photos and videos together, so each attached video takes a photo slot.
       const attached = stopgapAttachments(allVideos).slice(0, MAX_CASE_FILES);
       const plan = planAttachments(photos, MAX_CASE_FILES - attached.length);
